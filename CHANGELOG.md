@@ -41,6 +41,17 @@ new optional features) live under `### Added` / `### Changed`.
 
 ### Fixed
 
+- **One letter with thousands of combining marks shapes in linear time.**
+  GPOS mark-to-base and mark-to-ligature attachment scanned back to the base,
+  and summed the advances forward again, for every mark: quadratic, about 3 s
+  for a 32 KB "zalgo" string. Each mark now reuses the previous mark's scan
+  (8,000 marks: 923 ms to 10 ms). Glyph positions are unchanged.
+- **A line may break after an emoji or ligature of several codepoints.** The
+  break opportunity after a glyph was looked up at "its codepoint + 1", which
+  is inside a ZWJ sequence, a skin-toned emoji or a flag, so the break was
+  missed and lines of emoji wrapped early. It is now asked at the next
+  glyph's codepoint. The same fix stops a break inside a ligature ("->"
+  allows one after the hyphen) from counting as a break after it.
 - **A word wider than the line is cut on a character boundary.** The forced
   cut fell before whichever glyph overflowed, so it could land inside a
   character ("नमस्|ते") or leave combining marks at the start of a line. It

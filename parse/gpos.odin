@@ -134,9 +134,10 @@ gpos_apply_feature :: proc(g: ^Gpos, gids: []Glyph_ID, adjusts: []Pos_Adjust, sc
 			// Walk marks. For each glyph that lives in `markCoverage`,
 			// scan backward to find the most recent base in
 			// `baseCoverage`, ignoring intervening marks.
+			scans := mark_scans_make(len(info.subtable_offsets))
 			for i in 1..<len(gids) {
-				for sub in info.subtable_offsets {
-					adj, base_idx, ok := mark_to_base_lookup(g.data, sub, gids[:], adjusts, i)
+				for sub, si in info.subtable_offsets {
+					adj, base_idx, ok := mark_to_base_lookup(g.data, sub, gids[:], adjusts, i, &scans[si])
 					if !ok { continue }
 					_ = base_idx
 					adjusts[i].x_placement += adj.x_placement
@@ -152,9 +153,10 @@ gpos_apply_feature :: proc(g: ^Gpos, gids: []Glyph_ID, adjusts: []Pos_Adjust, sc
 			// attaches every mark to the *last* component; full
 			// component-index tracking arrives alongside the ligature-
 			// component bookkeeping in the GSUB shaper for v1.0.
+			scans := mark_scans_make(len(info.subtable_offsets))
 			for i in 1..<len(gids) {
-				for sub in info.subtable_offsets {
-					adj, base_idx, ok := mark_to_ligature_lookup(g.data, sub, gids[:], adjusts, i)
+				for sub, si in info.subtable_offsets {
+					adj, base_idx, ok := mark_to_ligature_lookup(g.data, sub, gids[:], adjusts, i, &scans[si])
 					if !ok { continue }
 					_ = base_idx
 					adjusts[i].x_placement += adj.x_placement
@@ -277,7 +279,7 @@ pair_pos_format_2 :: proc(data: []u8, sub_off: u32, fmt1, fmt2: u16, v1_size, v2
 //                 attachment point / device tables; we read just the x/y
 //                 for any format and ignore the rest.
 @(private)
-mark_to_base_lookup :: proc(data: []u8, sub_off: u32, gids: []Glyph_ID, adjusts: []Pos_Adjust, mark_idx: int) -> (adj: Pos_Adjust, base_idx: int, ok: bool) {
+mark_to_base_lookup :: proc(data: []u8, sub_off: u32, gids: []Glyph_ID, adjusts: []Pos_Adjust, mark_idx: int, scan: ^Mark_Scan = nil) -> (adj: Pos_Adjust, base_idx: int, ok: bool) {
 	if u64(sub_off) + 12 > u64(len(data)) { return }
 	format := u16(data[sub_off])<<8 | u16(data[sub_off + 1])
 	if format != 1 { return }
@@ -296,15 +298,29 @@ mark_to_base_lookup :: proc(data: []u8, sub_off: u32, gids: []Glyph_ID, adjusts:
 	// glyph) also acts as a base "barrier" for safety: don't reach
 	// across word boundaries.
 	bi := -1
-	for j := mark_idx - 1; j >= 0; j -= 1 {
-		idx := coverage_index(data, sub_off + base_cov_off, gids[j])
-		if idx >= 0 { bi = j; break }
-		// If this glyph is a mark too, keep scanning; otherwise stop
-		// (e.g. a space glyph isn't a base, but it shouldn't anchor
-		// either).
-		if coverage_index(data, sub_off + mark_cov_off, gids[j]) >= 0 { continue }
-		return
+	between: i32 = 0 // Σ adjusts[bi ..< mark_idx].x_advance
+	if scan != nil && scan.idx == mark_idx - 1 && coverage_index(data, sub_off + base_cov_off, gids[mark_idx - 1]) < 0 {
+		// The glyph before this one is a mark of this subtable (its own
+		// lookup got this far) and not a base, so the scan below would step
+		// over it and then repeat that mark's scan exactly. Reuse its
+		// result: a long run of marks on one base is otherwise quadratic.
+		bi = scan.base
+		if bi >= 0 { between = scan.between + i32(adjusts[mark_idx - 1].x_advance) }
+	} else {
+		for j := mark_idx - 1; j >= 0; j -= 1 {
+			idx := coverage_index(data, sub_off + base_cov_off, gids[j])
+			if idx >= 0 { bi = j; break }
+			// If this glyph is a mark too, keep scanning; otherwise stop
+			// (e.g. a space glyph isn't a base, but it shouldn't anchor
+			// either).
+			if coverage_index(data, sub_off + mark_cov_off, gids[j]) >= 0 { continue }
+			break
+		}
+		if bi >= 0 {
+			for j := bi; j < mark_idx; j += 1 { between += i32(adjusts[j].x_advance) }
+		}
 	}
+	if scan != nil { scan^ = {idx = mark_idx, base = bi, between = between} }
 	if bi < 0 { return }
 	base_cov_idx := coverage_index(data, sub_off + base_cov_off, gids[bi])
 
@@ -339,16 +355,33 @@ mark_to_base_lookup :: proc(data: []u8, sub_off: u32, gids: []Glyph_ID, adjusts:
 	// running advance of every glyph between the base and the mark
 	// so the mark lands ON the base anchor rather than at the mark's
 	// pen position.
-	dx: i32 = i32(bx) - i32(mx)
+	dx: i32 = i32(bx) - i32(mx) - between
 	dy: i32 = i32(by) - i32(my)
-	for j := bi; j < mark_idx; j += 1 {
-		dx -= i32(adjusts[j].x_advance)
-	}
 	adj.x_placement = i32_to_i16_sat(dx)
 	adj.y_placement = i32_to_i16_sat(dy)
 	base_idx = bi
 	ok = true
 	return
+}
+
+// Mark_Scan carries one mark-attachment subtable's state from one glyph to
+// the next: which glyph was looked up last, the base its backward scan found
+// (-1 = none: it ran into a barrier or the start of the buffer), and the sum
+// of the advance adjustments from that base up to that glyph. See the reuse
+// in `mark_to_base_lookup`.
+@(private)
+Mark_Scan :: struct {
+	idx:     int,
+	base:    int,
+	between: i32,
+}
+
+// mark_scans_make returns one fresh Mark_Scan per subtable of a lookup.
+@(private)
+mark_scans_make :: proc(n: int) -> []Mark_Scan {
+	scans := make([]Mark_Scan, n, context.temp_allocator)
+	for &sc in scans { sc.idx = -2 } // never "the glyph before" a real index
+	return scans
 }
 
 // mark_to_ligature_lookup applies GPOS lookup type 5 at `mark_idx`.
@@ -375,7 +408,7 @@ mark_to_base_lookup :: proc(data: []u8, sub_off: u32, gids: []Glyph_ID, adjusts:
 // available; the typical Indic / Arabic shaping pipeline overrides
 // this once GSUB ligature substitution records component spans.
 @(private)
-mark_to_ligature_lookup :: proc(data: []u8, sub_off: u32, gids: []Glyph_ID, adjusts: []Pos_Adjust, mark_idx: int) -> (adj: Pos_Adjust, base_idx: int, ok: bool) {
+mark_to_ligature_lookup :: proc(data: []u8, sub_off: u32, gids: []Glyph_ID, adjusts: []Pos_Adjust, mark_idx: int, scan: ^Mark_Scan = nil) -> (adj: Pos_Adjust, base_idx: int, ok: bool) {
 	if u64(sub_off) + 12 > u64(len(data)) { return }
 	format := u16(data[sub_off])<<8 | u16(data[sub_off + 1])
 	if format != 1 { return }
@@ -388,14 +421,25 @@ mark_to_ligature_lookup :: proc(data: []u8, sub_off: u32, gids: []Glyph_ID, adju
 	mark_cov_idx := coverage_index(data, sub_off + mark_cov_off, gids[mark_idx])
 	if mark_cov_idx < 0 { return }
 
-	// Scan back to find the ligature.
+	// Scan back to find the ligature (reusing the previous mark's scan when
+	// this glyph continues its run: see `mark_to_base_lookup`).
 	bi := -1
-	for j := mark_idx - 1; j >= 0; j -= 1 {
-		idx := coverage_index(data, sub_off + lig_cov_off, gids[j])
-		if idx >= 0 { bi = j; break }
-		if coverage_index(data, sub_off + mark_cov_off, gids[j]) >= 0 { continue }
-		return
+	between: i32 = 0
+	if scan != nil && scan.idx == mark_idx - 1 && coverage_index(data, sub_off + lig_cov_off, gids[mark_idx - 1]) < 0 {
+		bi = scan.base
+		if bi >= 0 { between = scan.between + i32(adjusts[mark_idx - 1].x_advance) }
+	} else {
+		for j := mark_idx - 1; j >= 0; j -= 1 {
+			idx := coverage_index(data, sub_off + lig_cov_off, gids[j])
+			if idx >= 0 { bi = j; break }
+			if coverage_index(data, sub_off + mark_cov_off, gids[j]) >= 0 { continue }
+			break
+		}
+		if bi >= 0 {
+			for j := bi; j < mark_idx; j += 1 { between += i32(adjusts[j].x_advance) }
+		}
 	}
+	if scan != nil { scan^ = {idx = mark_idx, base = bi, between = between} }
 	if bi < 0 { return }
 	lig_cov_idx := coverage_index(data, sub_off + lig_cov_off, gids[bi])
 
@@ -438,11 +482,8 @@ mark_to_ligature_lookup :: proc(data: []u8, sub_off: u32, gids: []Glyph_ID, adju
 	bx, by, bok := read_anchor(data, attach_base + lig_anchor_off)
 	if !bok { return }
 
-	dx: i32 = i32(bx) - i32(mx)
+	dx: i32 = i32(bx) - i32(mx) - between
 	dy: i32 = i32(by) - i32(my)
-	for j := bi; j < mark_idx; j += 1 {
-		dx -= i32(adjusts[j].x_advance)
-	}
 	adj.x_placement = i32_to_i16_sat(dx)
 	adj.y_placement = i32_to_i16_sat(dy)
 	base_idx = bi

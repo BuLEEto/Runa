@@ -8,7 +8,9 @@ package runa_test
 import "core:log"
 import "core:mem"
 import "core:os"
+import "core:strings"
 import "core:testing"
+import "core:time"
 
 import runa "../../"
 
@@ -700,4 +702,35 @@ test_varied_glyph_bbox_tracks_points :: proc(t: ^testing.T) {
 	for p in bold.points[1:] { if p.x > max_px { max_px = p.x } }
 	testing.expect_value(t, i32(bold.x_max), max_px)
 	testing.expect(t, bold.x_max > base.x_max, "varied box must grow past the default instance")
+}
+
+@(test)
+test_shape_many_marks_on_one_letter_is_linear :: proc(t: ^testing.T) {
+	// One letter carrying thousands of combining marks ("zalgo" text a user
+	// can paste). GPOS mark attachment scanned back to the base, and summed
+	// the advances forward again, for every mark: quadratic, 3 s for 32 KB.
+	// Each mark now reuses the previous mark's scan. 4x the marks must cost
+	// within ~8x the time; quadratic work would be 16x.
+	bytes, ok := load_font_bytes("tests/fonts/InterVariable.ttf")
+	if !ok { return }
+	defer delete(bytes)
+	font, _ := runa.font_load(bytes)
+	defer runa.font_destroy(&font)
+
+	best :: proc(font: ^runa.Font, text: string) -> time.Duration {
+		out := make([dynamic]runa.Shaped_Glyph, 0, 1024, context.temp_allocator)
+		b := time.Duration(max(i64))
+		for _ in 0 ..< 3 {
+			clear(&out)
+			t0 := time.now()
+			runa.shape_text(font, text, 16, &out)
+			b = min(b, time.since(t0))
+		}
+		return b
+	}
+	small := strings.concatenate({"x", strings.repeat("\u0301", 4000, context.temp_allocator)}, context.temp_allocator)
+	large := strings.concatenate({"x", strings.repeat("\u0301", 16000, context.temp_allocator)}, context.temp_allocator)
+	a, b := best(&font, small), best(&font, large)
+	ratio := f64(b) / f64(max(a, time.Microsecond))
+	testing.expectf(t, ratio < 10, "4x the marks took %.1fx the time (%v -> %v)", ratio, a, b)
 }
