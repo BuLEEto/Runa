@@ -11,6 +11,8 @@ new optional features) live under `### Added` / `### Changed`.
 
 ## Unreleased
 
+## 1.6.0 — 2026-12-16
+
 ### Added
 
 - **Retry-safe atlas dirty snapshots.** `atlas_dirty_snapshot` returns pending
