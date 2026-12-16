@@ -400,6 +400,19 @@ layout_paragraph :: proc(text: string, opts: Paragraph_Opts, cache: ^Cache = nil
 // Greedy first-fit: accumulate glyphs until adding the next would
 // exceed `max_width`; cut at the most recent allowed break. Mandatory
 // breaks (LF / CR / NL) force a cut regardless of width.
+//
+// Spaces (U+0020) hang: a space never causes a break, so it stays on the
+// line it follows and a line never starts with one after a soft wrap. At a
+// soft wrap the line's trailing spaces get `x_advance = 0` (the glyphs and
+// their clusters stay, for carets), so a word that fits is not pushed down
+// by the space after it and `Line.width` is still the sum of the advances.
+// On the last line, or one ended by a mandatory break, trailing spaces keep
+// their width ("abc " measures with its space); only one that does not fit
+// takes no room.
+//
+// When no break opportunity fits, the forced cut lands on a grapheme
+// cluster boundary and never between glyphs that share a `cluster`. A
+// character wider than the line stays whole and overflows.
 @(private)
 wrap_glyphs :: proc(text: string, all_glyphs: []Paragraph_Glyph, max_width, line_h, baseline: f32, allocator: mem.Allocator) -> []Line {
 	// Build a set of break-opportunity byte offsets from the source
@@ -466,11 +479,32 @@ wrap_glyphs :: proc(text: string, all_glyphs: []Paragraph_Glyph, max_width, line
 	line_start_glyph := 0
 	cur_width: f32 = 0
 	last_break_glyph := -1            // glyph index *after* which a break is allowed
+	grapheme_start: []bool            // by byte offset; built once, on the first forced cut
 
-	emit_line := proc(out: ^[dynamic]Line, glyphs: []Paragraph_Glyph, start, end_exclusive: int, line_h, baseline: f32, allocator: mem.Allocator) -> f32 {
+	is_space :: proc(text: string, g: Paragraph_Glyph) -> bool {
+		return int(g.cluster) < len(text) && text[g.cluster] == ' '
+	}
+
+	// `soft` = this line ends at a soft wrap (not the last line, not a
+	// mandatory break). Trailing spaces are handled here, in logical order,
+	// before the visual reorder (on an RTL line they end up leftmost).
+	emit_line := proc(out: ^[dynamic]Line, text: string, glyphs: []Paragraph_Glyph, start, end_exclusive: int, soft: bool, max_width, line_h, baseline: f32, allocator: mem.Allocator) -> f32 {
 		span := glyphs[start:end_exclusive]
 		copy_buf := make([]Paragraph_Glyph, len(span), allocator)
 		copy(copy_buf, span)
+
+		if soft {
+			for k := len(copy_buf) - 1; k >= 0 && is_space(text, copy_buf[k]); k -= 1 {
+				copy_buf[k].x_advance = 0
+			}
+		} else if max_width > 0 {
+			total: f32 = 0
+			for g in copy_buf { total += g.x_advance }
+			for k := len(copy_buf) - 1; k >= 0 && total > max_width && is_space(text, copy_buf[k]); k -= 1 {
+				total -= copy_buf[k].x_advance
+				copy_buf[k].x_advance = 0
+			}
+		}
 
 		// UAX #9 L2 per-line reorder: from the highest level present
 		// down to the lowest odd level, reverse contiguous spans of
@@ -490,21 +524,44 @@ wrap_glyphs :: proc(text: string, all_glyphs: []Paragraph_Glyph, max_width, line
 
 		// Mandatory break BEFORE this glyph?
 		if cp_idx > 0 && cp_idx < len(runes) && mandatory[cp_idx] {
-			emit_line(&out, all_glyphs, line_start_glyph, gi, line_h, baseline, allocator)
+			emit_line(&out, text, all_glyphs, line_start_glyph, gi, false, max_width, line_h, baseline, allocator)
 			line_start_glyph = gi
 			cur_width = 0
 			last_break_glyph = -1
 		}
 
-		// Width check (only when wrapping is requested).
-		if max_width > 0 && cur_width + g.x_advance > max_width && gi > line_start_glyph {
+		// Width check (only when wrapping is requested). A space never
+		// triggers it: it hangs at the end of the line it follows. It is a
+		// loop because one cut may not be enough: after a soft wrap the
+		// glyphs carried down (the start of a long word) plus this one can
+		// still be too wide, and that needs a forced cut as well.
+		for max_width > 0 && !is_space(text, g) && cur_width + g.x_advance > max_width && gi > line_start_glyph {
 			break_at := last_break_glyph
 			if break_at < line_start_glyph {
-				// No break opportunity found inside the run; force a
-				// break before the offending glyph rather than overflow.
-				break_at = gi - 1
+				// No break opportunity inside the line: force a cut at the
+				// last grapheme boundary at or before this glyph. If there
+				// is none (one character wider than the line), keep going
+				// and let it overflow until a boundary turns up.
+				if grapheme_start == nil {
+					grapheme_start = make([]bool, len(text) + 1, context.temp_allocator)
+					it := itemize.grapheme_iter_make(text)
+					for {
+						lo, _, ok := itemize.grapheme_iter_next(&it)
+						if !ok { break }
+						grapheme_start[lo] = true
+					}
+				}
+				break_at = -1
+				for k := gi; k > line_start_glyph; k -= 1 {
+					c := int(all_glyphs[k].cluster)
+					if all_glyphs[k].cluster != all_glyphs[k - 1].cluster && c < len(grapheme_start) && grapheme_start[c] {
+						break_at = k - 1
+						break
+					}
+				}
 			}
-			emit_line(&out, all_glyphs, line_start_glyph, break_at + 1, line_h, baseline, allocator)
+			if break_at < line_start_glyph { break } // no legal cut: overflow
+			emit_line(&out, text, all_glyphs, line_start_glyph, break_at + 1, true, max_width, line_h, baseline, allocator)
 			line_start_glyph = break_at + 1
 			// Recompute cur_width for the carried-forward glyphs.
 			cur_width = 0
@@ -522,7 +579,7 @@ wrap_glyphs :: proc(text: string, all_glyphs: []Paragraph_Glyph, max_width, line
 		}
 	}
 	// Emit the tail.
-	emit_line(&out, all_glyphs, line_start_glyph, len(all_glyphs), line_h, baseline, allocator)
+	emit_line(&out, text, all_glyphs, line_start_glyph, len(all_glyphs), false, max_width, line_h, baseline, allocator)
 
 	// Caller (`layout_paragraph`) owns `all_glyphs`'s backing storage
 	// and frees it after we return — we hold a slice view, not the

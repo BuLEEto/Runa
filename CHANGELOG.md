@@ -27,8 +27,30 @@ new optional features) live under `### Added` / `### Changed`.
   New `itemize.emoji_cluster_len`, `is_emoji_presentation`,
   `is_emoji_modifier`.
 
+- **Wrapping: the space after a word no longer needs room.** In
+  `layout_paragraph` with `max_width`, a space counted against the width, so
+  "alpha beta" was split at a width it fits in, and a space could start a
+  line or sit on a line by itself. Spaces (U+0020) now hang: a space never
+  causes a break and stays on the line it follows. At a soft wrap the line's
+  trailing spaces get `x_advance = 0`; the glyphs and their clusters stay, and
+  `Line.width` is still the sum of the advances. The last line, and a line
+  ended by a hard break, keep their trailing space's width ("abc " measures
+  with it) unless it does not fit. This moves line breaks: over a sweep of
+  widths about a quarter of wrapped paragraphs change, always by keeping a
+  word that fits; a paragraph never takes more lines than before.
+
 ### Fixed
 
+- **A word wider than the line is cut on a character boundary.** The forced
+  cut fell before whichever glyph overflowed, so it could land inside a
+  character ("नमस्|ते") or leave combining marks at the start of a line. It
+  now steps back to the last grapheme cluster boundary and never splits
+  glyphs that share a `cluster`; a single character wider than the line
+  stays whole and overflows.
+- **A long word after a short one no longer overflows the line.** After a
+  soft wrap, the start of the long word carried down could already be too
+  wide with the next glyph, and nothing re-checked it. The width check now
+  repeats until the glyph fits or no legal cut is left.
 - **`measure_text` and `measure_text_cached` agree with `layout_paragraph`
   for complex scripts.** They shaped without splitting by script, so Arabic
   was measured unjoined and Indic text without its features ("مرحبا بالعالم"
