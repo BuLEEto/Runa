@@ -13,7 +13,9 @@ Two rules, swept over many widths rather than pinned to a few:
 package runa_test
 
 import "core:slice"
+import "core:strings"
 import "core:testing"
+import "core:time"
 
 import runa    "../../"
 import itemize "../../itemize"
@@ -292,5 +294,113 @@ test_wrap_long_word_after_a_short_one_is_still_cut :: proc(t: ^testing.T) {
 			for g in l.glyphs { if !is_space_glyph(text, g) { drawn += 1 } }
 			testing.expectf(t, drawn <= 1, "@%.0f: line %d is %.2f wide with %d letters; it could have been cut", max_w, i, l.width, drawn)
 		}
+	}
+}
+
+@(test)
+test_wrap_breaks_after_multi_codepoint_emoji :: proc(t: ^testing.T) {
+	// A line may break after an emoji made of several codepoints (a ZWJ
+	// family, a skin-toned hand, a flag). The opportunity used to be looked
+	// up at "this glyph's codepoint + 1", inside the sequence, so it was
+	// missed and the line fell back to an earlier break: lines came out
+	// shorter than they need be. Greedy means the next emoji never fits.
+	ib, ok := load_font_bytes(WRAP_INTER)
+	if !ok { return }
+	defer delete(ib)
+	tb, tok := load_font_bytes("tests/fonts/Twemoji-Mozilla.ttf")
+	if !tok { return }
+	defer delete(tb)
+	inter, _ := runa.font_load(ib)
+	defer runa.font_destroy(&inter)
+	twem, _ := runa.font_load(tb)
+	defer runa.font_destroy(&twem)
+	stack := runa.Font_Stack{&inter, &twem}
+	text := "\U0001F468\u200D\u2764\uFE0F\u200D\U0001F468\U0001F600\U0001F600\u261D\U0001F3FD\U0001F3C3\u200D\u2642\uFE0F\U0001F1EC\U0001F1E7\U0001F600\U0001F3F3\uFE0F\u200D\U0001F308\U0001F600"
+	for max_w := f32(20); max_w <= 140; max_w += 1 {
+		lines, err := runa.layout_paragraph(text, runa.Paragraph_Opts{fonts = stack, size = 16, max_width = max_w})
+		testing.expect_value(t, err, runa.Error.None)
+		defer lines_free(lines)
+		for l, i in lines {
+			if i == len(lines) - 1 || len(lines[i + 1].glyphs) == 0 { continue }
+			// Width of the first whole cluster on the next line.
+			next := lines[i + 1].glyphs
+			first: f32 = 0
+			for g in next { if g.cluster == next[0].cluster { first += g.x_advance } }
+			testing.expectf(t, l.width + first > max_w - 0.01, "@%.0f: line %d (%.2f) broke early; the next emoji (%.2f) fits", max_w, i, l.width, first)
+		}
+	}
+}
+
+@(test)
+test_wrap_does_not_break_inside_a_ligature :: proc(t: ^testing.T) {
+	// "->" is one arrow glyph in Inter. UAX #14 allows a break after the
+	// hyphen, which is inside that glyph; it must not count as a break after
+	// the arrow, and no line may start in the middle of one.
+	bytes, ok := load_font_bytes(WRAP_INTER)
+	if !ok { return }
+	defer delete(bytes)
+	font, _ := runa.font_load(bytes)
+	defer runa.font_destroy(&font)
+	stack := runa.Font_Stack{&font}
+	text := "->->->->->->"
+	flat, _ := runa.layout_paragraph(text, runa.Paragraph_Opts{fonts = stack, size = 16})
+	defer lines_free(flat)
+	if len(flat[0].glyphs) != len(text) / 2 { return } // this font build has no "->" ligature
+	arrow := flat[0].glyphs[0].x_advance
+	for max_w := arrow + 0.5; max_w <= arrow * 6.5; max_w += arrow / 4 {
+		lines, err := runa.layout_paragraph(text, runa.Paragraph_Opts{fonts = stack, size = 16, max_width = max_w})
+		testing.expect_value(t, err, runa.Error.None)
+		defer lines_free(lines)
+		for l, i in lines {
+			if len(l.glyphs) == 0 { continue }
+			testing.expectf(t, l.glyphs[0].cluster % 2 == 0, "@%.1f: line %d starts inside an arrow (byte %d)", max_w, i, l.glyphs[0].cluster)
+			testing.expectf(t, l.width <= max_w + 0.01, "@%.1f: line %d is %.2f wide", max_w, i, l.width)
+			if i < len(lines) - 1 {
+				testing.expectf(t, l.width + arrow > max_w - 0.01, "@%.1f: line %d (%.2f) broke early; another arrow fits", max_w, i, l.width)
+			}
+		}
+	}
+}
+
+@(test)
+test_layout_long_emoji_chain_is_linear :: proc(t: ^testing.T) {
+	// One grapheme cluster of thousands of joined pictographs (text a user
+	// can paste). Laying it out must cost time in proportion to its length:
+	// 4x the text within ~8x the time, where quadratic work would be 16x.
+	// Two paths were quadratic: asking about the same cluster again at each
+	// pictograph when no colour font takes it, and rescanning the line for a
+	// forced cut at each glyph of a character wider than the line.
+	ib, ok := load_font_bytes(WRAP_INTER)
+	if !ok { return }
+	defer delete(ib)
+	inter, _ := runa.font_load(ib)
+	defer runa.font_destroy(&inter)
+	stacks := make([dynamic]runa.Font_Stack, context.temp_allocator)
+	append(&stacks, runa.Font_Stack{&inter}) // no colour font
+	tb, tok := load_font_bytes("tests/fonts/Twemoji-Mozilla.ttf")
+	twem: runa.Font
+	if tok {
+		twem, _ = runa.font_load(tb)
+		append(&stacks, runa.Font_Stack{&inter, &twem})
+	}
+	defer if tok { runa.font_destroy(&twem); delete(tb) }
+
+	best :: proc(text: string, stack: runa.Font_Stack) -> time.Duration {
+		b := time.Duration(max(i64))
+		for _ in 0 ..< 3 {
+			t0 := time.now()
+			lines, _ := runa.layout_paragraph(text, runa.Paragraph_Opts{fonts = stack, size = 16, max_width = 300})
+			d := time.since(t0)
+			lines_free(lines)
+			b = min(b, d)
+		}
+		return b
+	}
+	small := strings.repeat("\U0001F600\u200D", 2000, context.temp_allocator)
+	large := strings.repeat("\U0001F600\u200D", 8000, context.temp_allocator)
+	for stack, i in stacks {
+		a, b := best(small, stack), best(large, stack)
+		ratio := f64(b) / f64(max(a, time.Microsecond))
+		testing.expectf(t, ratio < 10, "stack %d: 4x the text took %.1fx the time (%v -> %v)", i, ratio, a, b)
 	}
 }

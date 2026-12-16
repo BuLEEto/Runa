@@ -480,6 +480,7 @@ wrap_glyphs :: proc(text: string, all_glyphs: []Paragraph_Glyph, max_width, line
 	cur_width: f32 = 0
 	last_break_glyph := -1            // glyph index *after* which a break is allowed
 	grapheme_start: []bool            // by byte offset; built once, on the first forced cut
+	no_cut_to := 0                    // glyphs up to here were searched for a forced cut and have none
 
 	is_space :: proc(text: string, g: Paragraph_Glyph) -> bool {
 		return int(g.cluster) < len(text) && text[g.cluster] == ' '
@@ -551,8 +552,11 @@ wrap_glyphs :: proc(text: string, all_glyphs: []Paragraph_Glyph, max_width, line
 						grapheme_start[lo] = true
 					}
 				}
+				// Only glyphs not searched before: a character wider than the
+				// line would otherwise be rescanned from the line's start for
+				// each of its glyphs (quadratic in a long ZWJ chain).
 				break_at = -1
-				for k := gi; k > line_start_glyph; k -= 1 {
+				for k := gi; k > max(line_start_glyph, no_cut_to); k -= 1 {
 					c := int(all_glyphs[k].cluster)
 					if all_glyphs[k].cluster != all_glyphs[k - 1].cluster && c < len(grapheme_start) && grapheme_start[c] {
 						break_at = k - 1
@@ -560,7 +564,7 @@ wrap_glyphs :: proc(text: string, all_glyphs: []Paragraph_Glyph, max_width, line
 					}
 				}
 			}
-			if break_at < line_start_glyph { break } // no legal cut: overflow
+			if break_at < line_start_glyph { no_cut_to = gi; break } // no legal cut: overflow
 			emit_line(&out, text, all_glyphs, line_start_glyph, break_at + 1, true, max_width, line_h, baseline, allocator)
 			line_start_glyph = break_at + 1
 			// Recompute cur_width for the carried-forward glyphs.
@@ -572,10 +576,15 @@ wrap_glyphs :: proc(text: string, all_glyphs: []Paragraph_Glyph, max_width, line
 		cur_width += g.x_advance
 
 		// Track break opportunity AFTER this glyph (so the next glyph
-		// will see a candidate cut point at gi).
-		next_cp := cp_idx + 1
-		if next_cp < len(runes) && allowed[next_cp] {
-			last_break_glyph = gi
+		// will see a candidate cut point at gi). The question is whether a
+		// line may break before the NEXT glyph's codepoint. Asking about
+		// "this codepoint + 1" is wrong for a glyph of several codepoints:
+		// it misses the break after an emoji sequence or a flag, and counts
+		// a break inside a ligature ("->" allows one after the hyphen) as a
+		// break after it. Glyphs sharing a cluster are never separated.
+		if gi + 1 < len(all_glyphs) && all_glyphs[gi + 1].cluster != g.cluster {
+			next_cp := cluster_to_cp_idx(all_glyphs[gi + 1].cluster, cp_byte_offsets[:])
+			if next_cp < len(runes) && allowed[next_cp] { last_break_glyph = gi }
 		}
 	}
 	// Emit the tail.
@@ -737,9 +746,10 @@ split_font_runs :: proc(stack: Font_Stack, text: string, allocator: mem.Allocato
 	cur_script: itemize.Script_Code = itemize.COMMON
 	run_start := 0
 	byte_off  := 0
+	plain_until := 0 // see pick_font_span
 	for byte_off < len(text) {
 		r, _ := utf8.decode_rune_in_string(text[byte_off:])
-		picked, byte_len := pick_font_span(stack, text, byte_off)
+		picked, byte_len := pick_font_span(stack, text, byte_off, &plain_until)
 		raw_script := itemize.script_of(r)
 		next_script := cur_script
 		if raw_script != itemize.COMMON && raw_script != itemize.INHERITED {
@@ -773,12 +783,21 @@ split_font_runs :: proc(stack: Font_Stack, text: string, allocator: mem.Allocato
 //
 // Every run-splitting loop (layout_paragraph, measure_text,
 // measure_text_cached) goes through this, so they cannot disagree.
+//
+// `plain_until` is the caller's scratch offset, starting at 0. When no
+// colour font takes an emoji cluster it is walked codepoint by codepoint,
+// and each pictograph inside it would ask about the rest of the same
+// cluster again: quadratic in a long ZWJ chain. The end of that cluster is
+// kept here and the question is not asked again before it.
 @(private)
-pick_font_span :: proc(stack: Font_Stack, text: string, off: int) -> (font: ^Font, n: int) {
+pick_font_span :: proc(stack: Font_Stack, text: string, off: int, plain_until: ^int) -> (font: ^Font, n: int) {
 	r, size := utf8.decode_rune_in_string(text[off:])
-	if cluster := itemize.emoji_cluster_len(text[off:]); cluster > 0 {
-		for f in stack {
-			if f._has_colr && font_lookup_glyph(f, r) != 0 { return f, cluster }
+	if off >= plain_until^ {
+		if cluster := itemize.emoji_cluster_len(text[off:]); cluster > 0 {
+			for f in stack {
+				if f._has_colr && font_lookup_glyph(f, r) != 0 { return f, cluster }
+			}
+			plain_until^ = off + cluster
 		}
 	}
 	return pick_font_for_rune(stack, r), size
