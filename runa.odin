@@ -332,59 +332,8 @@ layout_paragraph :: proc(text: string, opts: Paragraph_Opts, cache: ^Cache = nil
 		cp_bidi_levels, cp_byte_offsets_for_bidi = bidi.resolve_levels(text, bd, context.temp_allocator)
 	}
 
-	// Walk codepoints, group into runs of same (font, script). A run
-	// break happens whenever either the picked font or the resolved
-	// script changes. `Common` and `Inherited` codepoints fold into
-	// the preceding run per UAX #24's resolution rules; the
-	// per-codepoint script comes from `itemize.script_of`.
-	Run :: struct {
-		font:        ^Font,
-		text_start:  int,
-		text_end:    int,
-		script:      itemize.Script_Code,
-	}
-	runs := make([dynamic]Run, 0, 4, context.temp_allocator)
-
-	cur_font:    ^Font
-	cur_script:  itemize.Script_Code = itemize.COMMON
-	run_start := 0
-	// Walk codepoints via the actual UTF-8 decoder rather than `for r
-	// in text`. The shortcut form was paired with `utf8_byte_len(r)`
-	// which derives the advance from the DECODED rune value — fine
-	// for valid input, but wrong for invalid UTF-8: the iterator
-	// returns `U+FFFD` after consuming 1 raw byte, while
-	// `utf8_byte_len(U+FFFD)` returns 3, so `byte_off` over-counts
-	// and eventually exceeds `len(text)`. The next slice that uses
-	// these offsets goes out of bounds and the runtime traps
-	// (`SIGILL` / "Illegal instruction"). Using the decoder's actual
-	// `size` return value keeps the offsets honest for any byte
-	// sequence the caller might hand us (network data, clipboard,
-	// truncated buffers, etc.).
-	byte_off := 0
-	for byte_off < len(text) {
-		r, byte_len := utf8.decode_rune_in_string(text[byte_off:])
-		picked := pick_font_for_rune(opts.fonts, r)
-		raw_script := itemize.script_of(r)
-		// UAX #24 resolution: Common / Inherited fold into the
-		// surrounding run. They only "set" the script if no real
-		// script has appeared yet.
-		next_script := cur_script
-		if raw_script != itemize.COMMON && raw_script != itemize.INHERITED {
-			next_script = raw_script
-		} else if cur_font == nil {
-			next_script = raw_script
-		}
-		if cur_font != nil && (picked != cur_font || next_script != cur_script) {
-			append(&runs, Run{font = cur_font, text_start = run_start, text_end = byte_off, script = cur_script})
-			run_start = byte_off
-		}
-		cur_font   = picked
-		cur_script = next_script
-		byte_off += byte_len
-	}
-	if cur_font != nil {
-		append(&runs, Run{font = cur_font, text_start = run_start, text_end = byte_off, script = cur_script})
-	}
+	// Group the text into runs of one (font, script): see `split_font_runs`.
+	runs := split_font_runs(opts.fonts, text, context.temp_allocator)
 
 	// Shape each run and concatenate. With a non-nil cache, runs hit
 	// `shape_text_cached` and return the cache-owned glyph slice
@@ -596,27 +545,11 @@ measure_text :: proc(text: string, opts: Paragraph_Opts) -> (width, height: f32)
 
 	tmp := make([dynamic]Shaped_Glyph, 0, 32, context.temp_allocator)
 
-	// Same run-splitting as layout_paragraph, but we don't materialise
-	// glyphs into the caller's allocator. Uses the decoder's actual
-	// byte advance so invalid UTF-8 can't desync `byte_off`.
-	byte_off := 0
-	cur_font: ^Font
-	run_start := 0
-	for byte_off < len(text) {
-		r, byte_len := utf8.decode_rune_in_string(text[byte_off:])
-		picked := pick_font_for_rune(opts.fonts, r)
-		if picked != cur_font && cur_font != nil {
-			clear(&tmp)
-			shape_text(cur_font, text[run_start:byte_off], opts.size, &tmp, disable_features = opts.disable_features, features = opts.features)
-			for sg in tmp { width += sg.x_advance }
-			run_start = byte_off
-		}
-		cur_font = picked
-		byte_off += byte_len
-	}
-	if cur_font != nil {
+	// The same runs as layout_paragraph (font AND script), so the measured
+	// width is the laid-out width; only the glyphs are not materialised.
+	for run in split_font_runs(opts.fonts, text, context.temp_allocator) {
 		clear(&tmp)
-		shape_text(cur_font, text[run_start:byte_off], opts.size, &tmp, disable_features = opts.disable_features, features = opts.features)
+		shape_text(run.font, text[run.text_start:run.text_end], opts.size, &tmp, opentype_script_tag(run.script), disable_features = opts.disable_features, features = opts.features)
 		for sg in tmp { width += sg.x_advance }
 	}
 
@@ -717,6 +650,81 @@ pick_font_for_rune :: proc(stack: Font_Stack, r: rune) -> ^Font {
 		if font_lookup_glyph(f, r) != 0 { return f }
 	}
 	return stack[0]
+}
+
+// Font_Run is a stretch of text shaped in one call: one font, one script.
+@(private)
+Font_Run :: struct {
+	font:       ^Font,
+	text_start: int,
+	text_end:   int,
+	script:     itemize.Script_Code,
+}
+
+// split_font_runs groups `text` into runs of the same (font, script). A run
+// breaks when the picked font or the resolved script changes. `Common` and
+// `Inherited` codepoints fold into the surrounding run per UAX #24, and only
+// "set" the script if no real script has appeared yet. Fonts are picked by
+// `pick_font_span`, so an emoji cluster is never split across runs.
+//
+// layout_paragraph, measure_text and measure_text_cached all shape these
+// same runs, which is what makes a measured width equal the laid-out one.
+//
+// Offsets advance by the decoder's actual byte count, never by a length
+// derived from the decoded rune: invalid UTF-8 decodes to U+FFFD after ONE
+// raw byte, and a 3-byte step would walk past `len(text)` and trap.
+@(private)
+split_font_runs :: proc(stack: Font_Stack, text: string, allocator: mem.Allocator) -> []Font_Run {
+	runs := make([dynamic]Font_Run, 0, 4, allocator)
+	cur_font:   ^Font
+	cur_script: itemize.Script_Code = itemize.COMMON
+	run_start := 0
+	byte_off  := 0
+	for byte_off < len(text) {
+		r, _ := utf8.decode_rune_in_string(text[byte_off:])
+		picked, byte_len := pick_font_span(stack, text, byte_off)
+		raw_script := itemize.script_of(r)
+		next_script := cur_script
+		if raw_script != itemize.COMMON && raw_script != itemize.INHERITED {
+			next_script = raw_script
+		} else if cur_font == nil {
+			next_script = raw_script
+		}
+		if cur_font != nil && (picked != cur_font || next_script != cur_script) {
+			append(&runs, Font_Run{font = cur_font, text_start = run_start, text_end = byte_off, script = cur_script})
+			run_start = byte_off
+		}
+		cur_font   = picked
+		cur_script = next_script
+		byte_off += byte_len
+	}
+	if cur_font != nil {
+		append(&runs, Font_Run{font = cur_font, text_start = run_start, text_end = byte_off, script = cur_script})
+	}
+	return runs[:]
+}
+
+// pick_font_span picks the font for the text at `off` and returns how many
+// bytes that choice covers. Normally that is one codepoint, chosen by
+// `pick_font_for_rune`. A grapheme cluster that asks for emoji presentation
+// (UTS #51: U+FE0F, a skin tone, a ZWJ sequence, a flag, or an
+// Emoji_Presentation base — see `itemize.emoji_cluster_len`) is kept whole
+// and sent to the first COLOUR font in the stack that has its base, so the
+// sequence reaches one shaper intact instead of being split wherever the
+// text font happens to cover a part ("❤️‍🔥" was a black heart + a flame).
+// With no such colour font the choice is per codepoint, as before.
+//
+// Every run-splitting loop (layout_paragraph, measure_text,
+// measure_text_cached) goes through this, so they cannot disagree.
+@(private)
+pick_font_span :: proc(stack: Font_Stack, text: string, off: int) -> (font: ^Font, n: int) {
+	r, size := utf8.decode_rune_in_string(text[off:])
+	if cluster := itemize.emoji_cluster_len(text[off:]); cluster > 0 {
+		for f in stack {
+			if f._has_colr && font_lookup_glyph(f, r) != 0 { return f, cluster }
+		}
+	}
+	return pick_font_for_rune(stack, r), size
 }
 
 @(private)

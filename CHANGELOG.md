@@ -11,6 +11,30 @@ new optional features) live under `### Added` / `### Changed`.
 
 ## Unreleased
 
+### Changed
+
+- **Emoji sequences pick their font as a whole (UTS #51).** The font was
+  chosen per codepoint, so a sequence was split wherever the text font
+  covered one of its parts: with Inter + an emoji font, "❤️" drew Inter's
+  black heart, "❤️‍🔥" and "👨‍❤️‍👨" came out in pieces, and a keycap "1️⃣"
+  never formed. A grapheme cluster that asks for emoji presentation
+  (U+FE0F, a skin tone, a ZWJ sequence, a flag, or an Emoji_Presentation
+  base such as ⬜ ⚡ 😀) now goes whole to the first colour font in the stack
+  that has its base. U+FE0E still asks for the text glyph; a bare ❤ © ™ or
+  digit keeps the text font; a stack with no colour font is unchanged.
+  Visible change: a symbol Unicode draws as an emoji by default (⚡ in a
+  code font) becomes the colour glyph; write U+FE0E after it for the old one.
+  New `itemize.emoji_cluster_len`, `is_emoji_presentation`,
+  `is_emoji_modifier`.
+
+### Fixed
+
+- **`measure_text` and `measure_text_cached` agree with `layout_paragraph`
+  for complex scripts.** They shaped without splitting by script, so Arabic
+  was measured unjoined and Indic text without its features ("مرحبا بالعالم"
+  measured 105 px at 16 px but laid out at 78). All three now shape the same
+  runs, from one shared splitter.
+
 ## 1.6.0 — 2026-12-16
 
 ### Added

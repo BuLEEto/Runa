@@ -179,3 +179,37 @@ test_sentence_iter_abbrev :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, count, 1)
 }
+
+// emoji_cluster_len: the byte length of a leading grapheme cluster that
+// asks for emoji presentation (UTS #51), else 0.
+@(test)
+test_emoji_cluster_len :: proc(t: ^testing.T) {
+	Case :: struct { text: string, want: int }
+	cases := []Case{
+		// Asks for emoji: the whole cluster.
+		{"\u2764\uFE0F", 6},                                   // ❤️
+		{"\u2764\uFE0F\u200D\U0001F525 x", 13},                // ❤️‍🔥 then text
+		{"\U0001F468\u200D\u2764\uFE0F\u200D\U0001F468", 20},   // 👨‍❤️‍👨
+		{"1\uFE0F\u20E3", 7},                                  // keycap
+		{"#\uFE0F\u20E3", 7},
+		{"\u261D\U0001F3FD", 7},                               // ☝🏽
+		{"\U0001F600 hi", 4},                                  // 😀
+		{"\u2B1C", 3},                                         // ⬜
+		{"\U0001F1EC\U0001F1E7\U0001F1EB\U0001F1F7", 8},        // 🇬🇧 then 🇫🇷: one flag
+		{"\U0001F1EC", 4},                                     // a lone regional indicator is Emoji_Presentation
+		// Does not: 0.
+		{"", 0},
+		{"plain", 0},
+		{"1", 0}, {"12", 0}, {"#", 0},
+		{"a\uFE0F", 0},                                        // a letter is not a keycap base
+		{"\u2764", 0},                                         // ❤ bare is text by default
+		{"\u2764\uFE0E", 0},                                   // text selector
+		{"\U0001F600\uFE0E", 0},                               // 😀 asked to be text
+		{"\u00A9", 0}, {"\u2122", 0}, {"\u2600", 0},            // © ™ ☀
+		{"\u00E9", 0}, {"\u0915\u093F", 0}, {"\u4E2D", 0},      // é, कि, 中
+	}
+	for c in cases {
+		got := iz.emoji_cluster_len(c.text)
+		testing.expectf(t, got == c.want, "%q: got %d, want %d", c.text, got, c.want)
+	}
+}
