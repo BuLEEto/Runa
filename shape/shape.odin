@@ -74,7 +74,6 @@ Feature_Setting :: struct {
 	value: u32,                                // 0 = off, non-zero = on
 }
 
-// Shape_Run_Opts is the per-call options.
 // Mark_Widths: what a script's shaping does with the advance of a GDEF
 // mark. Matches HarfBuzz's per-shaper choice.
 @(private)
@@ -107,6 +106,7 @@ is_rtl_script :: proc(script: parse.Tag) -> bool {
 	return false
 }
 
+// Shape_Run_Opts is the per-call options.
 Shape_Run_Opts :: struct {
 	script:   parse.Tag,                       // e.g. parse.LATN_SCRIPT
 	language: parse.Tag,                       // e.g. parse.DFLT_LANG
