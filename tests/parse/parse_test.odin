@@ -802,3 +802,41 @@ test_cmap_unsupported_when_no_unicode :: proc(t: ^testing.T) {
 	_, err := parse.parse_cmap(bytes)
 	testing.expect_value(t, err, parse.Error.Unsupported_Format)
 }
+
+@(test)
+test_gdef_classes_and_lookup_flags :: proc(t: ^testing.T) {
+	// A hand-built GDEF 1.2: glyph 5 is a base, 10..12 are marks; marks 10
+	// and 11 have attachment class 1, 12 has class 2; mark set 0 = {11}.
+	data := []u8{
+		0, 1, 0, 2,  0, 14,  0, 0,  0, 0,  0, 30,  0, 42,       // header
+		0, 2, 0, 2,  0, 5, 0, 5, 0, 1,   0, 10, 0, 12, 0, 3,     // 14: GlyphClassDef, format 2
+		0, 1, 0, 10, 0, 3,  0, 1, 0, 1, 0, 2,                    // 30: MarkAttachClassDef, format 1
+		0, 1, 0, 1,  0, 0, 0, 8,                                 // 42: MarkGlyphSets, one set at +8
+		0, 1, 0, 1,  0, 11,                                      // 50: Coverage format 1 = {11}
+	}
+	g, err := parse.new_gdef(data)
+	testing.expect_value(t, err, parse.Error.None)
+	testing.expect(t, parse.gdef_has_classes(&g))
+	testing.expect_value(t, parse.gdef_glyph_class(&g, 5), parse.Gdef_Class.Base)
+	testing.expect_value(t, parse.gdef_glyph_class(&g, 11), parse.Gdef_Class.Mark)
+	testing.expect_value(t, parse.gdef_glyph_class(&g, 99), parse.Gdef_Class.None)
+
+	skips :: proc(g: ^parse.Gdef, gid: parse.Glyph_ID, flag: u16, set: u16 = 0) -> bool {
+		return parse.gdef_lookup_skips(g, gid, parse.gdef_glyph_class(g, gid), flag, set)
+	}
+	testing.expect(t, !skips(&g, 11, 0), "no flag: nothing is skipped")
+	testing.expect(t, skips(&g, 11, 0x0008) && !skips(&g, 5, 0x0008), "IgnoreMarks skips marks only")
+	testing.expect(t, skips(&g, 5, 0x0002) && !skips(&g, 11, 0x0002), "IgnoreBaseGlyphs skips bases only")
+	testing.expect(t, !skips(&g, 10, 0x0100) && skips(&g, 12, 0x0100), "attachment type 1 sees only class-1 marks")
+	testing.expect(t, !skips(&g, 11, 0x0010, 0) && skips(&g, 10, 0x0010, 0), "filtering set 0 sees only glyph 11")
+	testing.expect(t, skips(&g, 11, 0x0010, 7), "a set the font does not have sees no mark")
+
+	// Truncated tables must read as "no classes", never out of bounds.
+	for n in 0 ..< len(data) {
+		cut, cerr := parse.new_gdef(data[:n])
+		if cerr != .None { continue }
+		for gid in 0 ..< 16 {
+			_ = parse.gdef_lookup_skips(&cut, parse.Glyph_ID(gid), parse.gdef_glyph_class(&cut, parse.Glyph_ID(gid)), 0x0110, 0)
+		}
+	}
+}

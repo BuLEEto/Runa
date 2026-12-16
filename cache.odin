@@ -326,6 +326,7 @@ shape_into :: proc(font: ^Font, text: string, size: f32, out: ^[dynamic]Shaped_G
 		hmtx         = &font._hmtx,
 		gsub         = &font._gsub if font._has_gsub else nil,
 		gpos         = &font._gpos if font._has_gpos else nil,
+		gdef         = &font._gdef if font._has_gdef else nil,
 		hvar         = &font._hvar if font._has_hvar else nil,
 		axis_values  = font._axis_values,
 		units_per_em = font.units_per_em,

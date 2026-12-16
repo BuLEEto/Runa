@@ -171,6 +171,7 @@ Font :: struct {
 	_has_cff2:  bool,
 	_gsub:      parse.Gsub,
 	_gpos:      parse.Gpos,
+	_gdef:      parse.Gdef,
 	_colr:      parse.Colr,
 	_cpal:      parse.Cpal,
 	_fvar:      parse.Fvar,
@@ -181,6 +182,7 @@ Font :: struct {
 	_axis_values: []f32,                 // normalised, post-avar, per-axis. nil if no fvar.
 	_has_gsub:  bool,
 	_has_gpos:  bool,
+	_has_gdef:  bool,
 	_has_colr:  bool,
 	_has_fvar:  bool,
 	_has_avar:  bool,
@@ -953,6 +955,14 @@ font_load_at :: proc(data: []u8, dir_offset: u32, allocator := context.allocator
 			f._has_gpos = true
 		}
 	}
+	if parse.has_table(&f._tables, parse.tag("GDEF")) {
+		gdef_bytes, _ := parse.find_table(&f._tables, data, parse.tag("GDEF"))
+		gd, gdeferr := parse.new_gdef(gdef_bytes)
+		if gdeferr == .None {
+			f._gdef = gd
+			f._has_gdef = true
+		}
+	}
 
 	// COLR + CPAL together — they're a pair. Either both present and
 	// the font carries colour layers, or neither and we treat it as
@@ -1373,6 +1383,7 @@ shape_text :: proc(font: ^Font, text: string, size: f32, out: ^[dynamic]Shaped_G
 		hmtx         = &font._hmtx,
 		gsub         = &font._gsub if font._has_gsub else nil,
 		gpos         = &font._gpos if font._has_gpos else nil,
+		gdef         = &font._gdef if font._has_gdef else nil,
 		hvar         = &font._hvar if font._has_hvar else nil,
 		axis_values  = font._axis_values,
 		units_per_em = font.units_per_em,

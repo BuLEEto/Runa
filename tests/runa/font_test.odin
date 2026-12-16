@@ -13,6 +13,7 @@ import "core:testing"
 import "core:time"
 
 import runa "../../"
+import "../../parse"
 
 ROBOTO   :: "tests/fonts/Roboto-Regular.ttf"
 FIRACODE :: "tests/fonts/FiraCode-Regular.ttf"
@@ -733,4 +734,63 @@ test_shape_many_marks_on_one_letter_is_linear :: proc(t: ^testing.T) {
 	a, b := best(&font, small), best(&font, large)
 	ratio := f64(b) / f64(max(a, time.Microsecond))
 	testing.expectf(t, ratio < 10, "4x the marks took %.1fx the time (%v -> %v)", ratio, a, b)
+}
+
+// expect_marks_on_base shapes `text` (one base letter, then only marks) and
+// checks each mark takes no room and has the middle of its ink over the
+// letter's advance. (The ink, not the origin: some fonts draw their marks
+// wholly to the left of it.)
+@(private="file")
+expect_marks_on_base :: proc(t: ^testing.T, path, text: string, script: parse.Tag, rtl := false, loc := #caller_location) {
+	bytes, ok := load_font_bytes(path)
+	if !ok { return }
+	defer delete(bytes)
+	font, _ := runa.font_load(bytes)
+	defer runa.font_destroy(&font)
+
+	size :: 100
+	gs := make([dynamic]runa.Shaped_Glyph, 0, 8, context.temp_allocator)
+	runa.shape_text(&font, text, size, &gs, script)
+	if !testing.expect(t, len(gs) >= 2, "expected a base and its marks", loc = loc) { return }
+	base := gs[0].x_advance
+	// Left to right the pen has passed the base when a mark is drawn; right
+	// to left the marks are drawn first, at the base's own origin.
+	pen: f32 = 0 if rtl else base
+	for g, i in gs[1:] {
+		o: runa.Outline
+		defer runa.outline_destroy(&o)
+		if runa.font_glyph_outline(&font, g.glyph_id, &o) != .None { continue }
+		ink := f32(o.x_min + o.x_max) / 2 * size / f32(font.units_per_em)
+		x := pen + g.x_offset + ink
+		testing.expectf(t, g.x_advance == 0, "%s: mark %d has advance %.1f, want 0", path, i + 1, g.x_advance, loc = loc)
+		testing.expectf(t, x >= 0 && x <= base, "%s: mark %d is drawn around x %.1f, off its letter (0 .. %.1f)", path, i + 1, x, base, loc = loc)
+	}
+}
+
+@(test)
+test_combining_marks_are_drawn_on_their_letter :: proc(t: ^testing.T) {
+	// GPOS gives a mark the difference of two anchors; the advance of the
+	// letter (and of marks between) must then be taken off, or the mark
+	// lands one letter to the right. The second mark must find the letter
+	// past the first, whichever lookup the first belongs to.
+	expect_marks_on_base(t, "tests/fonts/InterVariable.ttf", "x\u0323\u0301", parse.LATN_SCRIPT)
+	expect_marks_on_base(t, "tests/fonts/Roboto-Regular.ttf", "x\u0323\u0301", parse.LATN_SCRIPT)
+	expect_marks_on_base(t, "tests/fonts/Thai.ttf", "ที่", parse.tag("thai"))
+	expect_marks_on_base(t, "tests/fonts/NotoSansArabic-Regular.ttf", "مَّ", parse.tag("arab"), rtl = true)
+}
+
+@(test)
+test_mark_stacks_on_the_mark_before_it :: proc(t: ^testing.T) {
+	// A circumflex after an acute attaches to the acute (mkmk), replacing
+	// its attachment to the letter: it must end up higher, not on top.
+	bytes, ok := load_font_bytes("tests/fonts/InterVariable.ttf")
+	if !ok { return }
+	defer delete(bytes)
+	font, _ := runa.font_load(bytes)
+	defer runa.font_destroy(&font)
+
+	gs := make([dynamic]runa.Shaped_Glyph, 0, 8, context.temp_allocator)
+	runa.shape_text(&font, "x\u0301\u0302", 100, &gs)
+	if !testing.expect_value(t, len(gs), 3) { return }
+	testing.expectf(t, abs(gs[2].y_offset - gs[1].y_offset) > 5, "second mark not stacked: y %.1f and %.1f", gs[1].y_offset, gs[2].y_offset)
 }

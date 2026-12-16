@@ -41,6 +41,16 @@ new optional features) live under `### Added` / `### Changed`.
 
 ### Fixed
 
+- **Attached marks are drawn on their letter, not one letter to the right.**
+  In left-to-right text a mark placed by GPOS kept the base's advance in its
+  offset: Hindi in fonts that attach their vowel signs, Thai, and any accent
+  with no precomposed letter (x + U+0323) were wrong. Positioning now reads
+  GDEF and follows the OpenType model: a mark's base is the nearest non-mark,
+  a later attachment replaces an earlier one, marks take no width (Indic
+  keeps its spacing marks), lookups run in LookupList order with their flags
+  honoured (kerning across vowel marks in Hebrew and Arabic), and `abvm`,
+  `blwm` and `dist` are applied. Text without marks is unchanged. Fonts with
+  no GDEF glyph classes keep the old behaviour.
 - **One letter with thousands of combining marks shapes in linear time.**
   GPOS mark-to-base and mark-to-ligature attachment scanned back to the base,
   and summed the advances forward again, for every mark: quadratic, about 3 s
