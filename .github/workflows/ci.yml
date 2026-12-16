@@ -63,11 +63,18 @@ jobs:
       #   test_devanagari_reph_punct_order_robust — punctuation after a
       #     syllable-final reph must not sort ahead of it (1.2.2); resolves
       #     gids through the font's own cmap, so it holds on any build.
-      - name: Test indic reph regression
+      #   test_*clusters*_robust, test_devanagari_prebase_matra_stays_in_its_word_robust,
+      #   test_devanagari_joiner_keeps_following_letter_robust — every glyph
+      #     names its own text position after joins and reorders (1.6.0);
+      #     properties checked through the font's cmap, not glyph ids.
+      - name: Test indic reph + cluster regression
         shell: bash
         run: |
           if [ -f tests/fonts/NotoSansDevanagari.ttf ]; then
-            odin test tests/shape -define:ODIN_TEST_NAMES=shape_test.test_devanagari_lone_reph,shape_test.test_devanagari_reph_punct_order_robust
+            out=$(odin test tests/shape -define:ODIN_TEST_NAMES=shape_test.test_devanagari_lone_reph,shape_test.test_devanagari_reph_punct_order_robust,shape_test.test_devanagari_clusters_follow_joins_robust,shape_test.test_indic_clusters_follow_joins_other_scripts_robust,shape_test.test_devanagari_prebase_matra_stays_in_its_word_robust,shape_test.test_devanagari_joiner_keeps_following_letter_robust 2>&1)
+            echo "$out"
+            echo "$out" | grep -q "Finished 6 tests" || { echo "::error::expected 6 tests to run — a test name has drifted"; exit 1; }
+            echo "$out" | grep -q "All tests were successful" || exit 1
           else
             echo "no Devanagari font — skipping indic regression"
           fi

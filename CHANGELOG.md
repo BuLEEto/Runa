@@ -36,6 +36,24 @@ new optional features) live under `### Added` / `### Changed`.
 
 ### Fixed
 
+- **Indic text: every glyph names its own text position again.** After a
+  conjunct, half form or other join in Devanagari, Bengali, Tamil and the
+  other Indic scripts, the glyphs that followed carried the wrong `cluster`
+  (in "क्ष a b" the space said byte 3, not 9), so carets, clicks and
+  selections landed letters away for the rest of the run. The Indic feature
+  loop trimmed the cluster array from its end; it now removes the joined
+  entries, as the main GSUB stage does. Drawing was unaffected.
+- **Indic clusters never run backwards.** A reordered reph or left-side
+  vowel sign kept its logical cluster, so "हि" came out as byte 3 then
+  byte 0. The reordered range now shares its lowest cluster, as in HarfBuzz.
+- **A left-side vowel sign stays with its word.** A space or Latin letter
+  before an Indic syllable was folded into that syllable, so in "कि कि" the
+  second ि was drawn in front of the space. A non-Indic character is now a
+  syllable of its own.
+- **A joiner inside a conjunct no longer drops the next letter.** With ZWJ
+  or ZWNJ in an Indic syllable the "invisible" flag slid onto a neighbouring
+  glyph: "क्‍ष" lost its ष and drew the joiner. The flags now move and
+  shrink with the glyphs.
 - **COLRv1 transform paints are applied.** PaintTransform, PaintTranslate,
   PaintScale, PaintRotate, PaintSkew and their around-centre and variable
   forms were walked through but their matrices ignored, so every layer drew

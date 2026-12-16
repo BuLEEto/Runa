@@ -235,3 +235,173 @@ test_devanagari_kti_multi_consonant_pre_base :: proc(t: ^testing.T) {
 	testing.expect_value(t, int(ctx.gids[1]), 183)
 	testing.expect_value(t, int(ctx.gids[2]), 40)
 }
+
+// ---------------------------------------------------------------------
+// Clusters. Every glyph must name the byte of the text it came from, even
+// after earlier glyphs were joined or reordered, because carets, clicks
+// and selections map glyphs back to text through `cluster`.
+//
+// The `_robust` tests resolve glyphs through the font's own cmap and
+// assert properties rather than glyph ids, so they hold on any build of
+// the font and run in CI.
+// ---------------------------------------------------------------------
+
+@(private = "file")
+Cluster_Run :: struct {
+	font:   runa.Font,
+	bytes:  []u8,
+	glyphs: [dynamic]shape.Shaped_Glyph,
+}
+
+@(private = "file")
+cluster_run_destroy :: proc(c: ^Cluster_Run) {
+	delete(c.glyphs)
+	runa.font_destroy(&c.font)
+	delete(c.bytes)
+}
+
+@(private = "file")
+shape_clusters :: proc(font_path: string, script: string, text: string) -> (c: Cluster_Run, ok: bool) {
+	bytes, oerr := os.read_entire_file_from_path(font_path, context.allocator)
+	if oerr != nil { return c, false }
+	f, ferr := runa.font_load(bytes)
+	if ferr != .None { delete(bytes); return c, false }
+	c.bytes, c.font = bytes, f
+	inputs := shape.Shape_Inputs{
+		cmap = &c.font._cmap, hmtx = &c.font._hmtx,
+		gsub = c.font._has_gsub ? &c.font._gsub : nil,
+		gpos = c.font._has_gpos ? &c.font._gpos : nil,
+		units_per_em = c.font.units_per_em,
+	}
+	c.glyphs = make([dynamic]shape.Shaped_Glyph, 0, 16)
+	shape.shape_run(&inputs, shape.Shape_Run_Opts{script = parse.tag(script), language = parse.DFLT_LANG}, text, 48.0, &c.glyphs)
+	return c, true
+}
+
+// expect_clusters_track_text checks the properties every shaped run owes
+// its caller: clusters are rune starts, never run backwards, and each
+// ASCII character of the text is named by exactly one glyph — the font's
+// own glyph for that character.
+@(private = "file")
+expect_clusters_track_text :: proc(t: ^testing.T, c: ^Cluster_Run, text: string, loc := #caller_location) {
+	prev := u32(0)
+	for g, i in c.glyphs {
+		cl := int(g.cluster)
+		testing.expectf(t, g.cluster >= prev, "%q: glyph %d cluster %d runs backwards from %d", text, i, cl, prev, loc = loc)
+		prev = g.cluster
+		is_start := cl < len(text) && (text[cl] & 0xC0) != 0x80
+		testing.expectf(t, is_start, "%q: glyph %d cluster %d is not the start of a character", text, i, cl, loc = loc)
+	}
+	for i in 0 ..< len(text) {
+		if text[i] >= 0x80 { continue }
+		want := parse.cmap_lookup(&c.font._cmap, rune(text[i]))
+		hits := 0
+		for g in c.glyphs {
+			if int(g.cluster) != i { continue }
+			hits += 1
+			testing.expectf(t, g.glyph_id == want, "%q: byte %d (%q) is named by glyph %d, want %d", text, i, rune(text[i]), g.glyph_id, want, loc = loc)
+		}
+		testing.expectf(t, hits == 1, "%q: byte %d (%q) is named by %d glyphs, want 1", text, i, rune(text[i]), hits, loc = loc)
+	}
+}
+
+@(test)
+test_devanagari_clusters_follow_joins_robust :: proc(t: ^testing.T) {
+	// Conjuncts, half forms, rephs and left-side vowel signs, each followed
+	// by spaces and Latin whose positions must survive the joins before them.
+	texts := []string{
+		"क्ष a b", "हिन्दी a b", "नमस्ते दोस्तों", "र्क क", "क्ति क", "कि कि", "र्कि क",
+		"श्री राम", "प्रार्थना करो", "संस्कृत भाषा", "कर्म धर्म x", "त्र ज्ञ द्य z",
+	}
+	for text in texts {
+		c, ok := shape_clusters(NOTO_DEV, "deva", text)
+		if !ok { return }
+		defer cluster_run_destroy(&c)
+		expect_clusters_track_text(t, &c, text)
+	}
+}
+
+@(test)
+test_indic_clusters_follow_joins_other_scripts_robust :: proc(t: ^testing.T) {
+	Case :: struct { font, script, text: string }
+	cases := []Case{
+		{"tests/fonts/NotoSansBengali.ttf", "beng", "কি কি a"},
+		{"tests/fonts/NotoSansBengali.ttf", "beng", "ক্ষ ক b"},
+		{"tests/fonts/NotoSansBengali.ttf", "beng", "র্ক ক c"},
+		{"tests/fonts/NotoSansBengali.ttf", "beng", "বাংলা ভাষা"},
+		{"tests/fonts/NotoSansTamil.ttf",   "taml", "கி கி a"},
+		{"tests/fonts/NotoSansTamil.ttf",   "taml", "க்ஷ க b"},
+		{"tests/fonts/NotoSansTamil.ttf",   "taml", "தமிழ் மொழி"},
+	}
+	for cs in cases {
+		c, ok := shape_clusters(cs.font, cs.script, cs.text)
+		if !ok { continue } // font not installed
+		defer cluster_run_destroy(&c)
+		expect_clusters_track_text(t, &c, cs.text)
+	}
+}
+
+@(test)
+test_devanagari_prebase_matra_stays_in_its_word_robust :: proc(t: ^testing.T) {
+	// "कि कि": the second word's ि is reordered to the front of ITS
+	// syllable, not in front of the space before it. Both words must shape
+	// to the same glyphs, on either side of the space glyph.
+	text := "कि कि"
+	c, ok := shape_clusters(NOTO_DEV, "deva", text)
+	if !ok { return }
+	defer cluster_run_destroy(&c)
+	space := parse.cmap_lookup(&c.font._cmap, ' ')
+	at := -1
+	for g, i in c.glyphs { if g.glyph_id == space { at = i } }
+	n := len(c.glyphs)
+	if !testing.expectf(t, at > 0 && n == 2 * at + 1, "space glyph at %d of %d: the two words are not equal halves", at, n) { return }
+	for i in 0 ..< at {
+		testing.expectf(t, c.glyphs[i].glyph_id == c.glyphs[at + 1 + i].glyph_id,
+			"glyph %d differs between the two words (%d vs %d)", i, c.glyphs[i].glyph_id, c.glyphs[at + 1 + i].glyph_id)
+	}
+}
+
+@(test)
+test_devanagari_joiner_keeps_following_letter_robust :: proc(t: ^testing.T) {
+	// "क्‍ष क" has a ZERO WIDTH JOINER inside the conjunct. The joiner is
+	// invisible; the letter after it must still be drawn. (The "invisible"
+	// flag used to slide onto ष, dropping it and drawing the joiner.)
+	text := "क्\u200Dष क"
+	c, ok := shape_clusters(NOTO_DEV, "deva", text)
+	if !ok { return }
+	defer cluster_run_destroy(&c)
+	ssa := parse.cmap_lookup(&c.font._cmap, 'ष')
+	zwj := parse.cmap_lookup(&c.font._cmap, 0x200D)
+	has_ssa := false
+	for g in c.glyphs {
+		if g.glyph_id == ssa { has_ssa = true }
+		testing.expectf(t, zwj == 0 || g.glyph_id != zwj, "the joiner is drawn as glyph %d", g.glyph_id)
+	}
+	testing.expect(t, has_ssa, "the letter after the joiner was dropped")
+}
+
+@(test)
+test_devanagari_clusters_pinned :: proc(t: ^testing.T) {
+	// Exact clusters for NotoSansDevanagari, checked against HarfBuzz
+	// (uharfbuzz 0.54). runa names a trailing vowel sign by its own byte
+	// where HarfBuzz merges it into its consonant ("दी": 12, 15 vs 12, 12);
+	// both are valid, and those entries are marked.
+	Case :: struct { text: string, want: []u32 }
+	cases := []Case{
+		{"क्ष a b",        {0, 9, 10, 11, 12}},
+		{"हिन्दी a b",     {0, 0, 6, 12, 15 /* hb 12 */, 18, 19, 20, 21}},
+		{"र्क क",          {0, 0, 9, 10}},
+		{"क्ति क",         {0, 0, 0, 12, 13}},
+		{"कि कि",          {0, 0, 6, 7, 7}},
+		{"र्कि क",         {0, 0, 0, 12, 13}},
+	}
+	for cs in cases {
+		c, ok := shape_clusters(NOTO_DEV, "deva", cs.text)
+		if !ok { return }
+		defer cluster_run_destroy(&c)
+		if !testing.expectf(t, len(c.glyphs) == len(cs.want), "%q: %d glyphs, want %d", cs.text, len(c.glyphs), len(cs.want)) { continue }
+		for g, i in c.glyphs {
+			testing.expectf(t, g.cluster == cs.want[i], "%q: glyph %d cluster %d, want %d", cs.text, i, g.cluster, cs.want[i])
+		}
+	}
+}
