@@ -801,11 +801,16 @@ pick_font_span :: proc(stack: Font_Stack, text: string, off: int, r: rune, size:
 		if end == size { return pick_font_for_rune(stack, r), size }
 	}
 
-	// Some colour fonts map keycap components to blank glyphs. Only
-	// consider them for emoji presentation, and prefer them in that case.
+	// Some colour fonts map digits, # and * to blank glyphs. A cluster on
+	// one of those, or one asking for text (VS15), skips colour faces.
+	keycap_base := ('0' <= r && r <= '9') || r == '#' || r == '*'
+	text_only := !emoji && keycap_base
+	if !emoji && !text_only {
+		for c in rest[size:end] { if c == 0xFE0E { text_only = true; break } }
+	}
 	mono: ^Font
 	for f in stack {
-		if f._has_colr && !emoji { continue }
+		if f._has_colr && text_only { continue }
 		if mono != nil && !f._has_colr { continue }
 		if !covers_cluster(f, rest[:end]) { continue }
 		if f._has_colr || !emoji { return f, end }
@@ -815,7 +820,7 @@ pick_font_span :: proc(stack: Font_Stack, text: string, off: int, r: rune, size:
 	plain_until^ = off + end
 	// A colour face can map the bare keycap base to a blank glyph.
 	// Prefer text for that base alone, leaving the mark to ordinary fallback.
-	if !emoji && (('0' <= r && r <= '9') || r == '#' || r == '*') {
+	if !emoji && keycap_base {
 		suffix := rest[size:end]
 		if suffix == "\u20E3" || suffix == "\uFE0E\u20E3" {
 			for f in stack {

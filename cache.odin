@@ -76,6 +76,8 @@ Shape_Key :: struct {
 	text:      string,                // interned by the cache on insert
 	features:  bit_set[Feature],      // deprecated disable set — own slot
 	feat_hash: u64,                   // hash of the Feature_Setting list — own slot
+	script:    parse.Tag,             // shaping differs by script and language
+	language:  parse.Tag,
 }
 
 @(private)
@@ -155,7 +157,7 @@ cache_set_capacity :: proc(c: ^Cache, max_entries: int) {
 shape_text_cached :: proc(font: ^Font, text: string, size: f32, c: ^Cache, script_tag: parse.Tag = parse.LATN_SCRIPT, language_tag: parse.Tag = parse.DFLT_LANG, disable_features: bit_set[Feature] = {}, features: []Feature_Setting = nil) -> []Shaped_Glyph {
 	axis_hash := hash_axis_values(font._axis_values)
 	feat_hash := hash_features(features)
-	key := Shape_Key{font_ptr = font, size = size, axis_hash = axis_hash, text = text, features = disable_features, feat_hash = feat_hash}
+	key := Shape_Key{font_ptr = font, size = size, axis_hash = axis_hash, text = text, features = disable_features, feat_hash = feat_hash, script = script_tag, language = language_tag}
 
 	if slot_idx, ok := c.index[key]; ok && slot_idx != 0 {
 		lru_move_to_head(c, slot_idx)
@@ -173,7 +175,7 @@ shape_text_cached :: proc(font: ^Font, text: string, size: f32, c: ^Cache, scrip
 
 	// Clone the text so the caller's buffer can vary.
 	owned_text := strings_clone(text, c.allocator)
-	stored_key := Shape_Key{font_ptr = font, size = size, axis_hash = axis_hash, text = owned_text, features = disable_features, feat_hash = feat_hash}
+	stored_key := Shape_Key{font_ptr = font, size = size, axis_hash = axis_hash, text = owned_text, features = disable_features, feat_hash = feat_hash, script = script_tag, language = language_tag}
 
 	buf := make([dynamic]Shaped_Glyph, 0, max(8, len(text)), c.allocator)
 	shape_into(font, owned_text, size, &buf, script_tag, language_tag, disable_features, features)

@@ -276,3 +276,28 @@ test_keycap_presentation_both_font_orders :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// The same text shaped under another script must not come back from the cache.
+@(test)
+test_cached_measure_is_keyed_by_script :: proc(t: ^testing.T) {
+	ib, ok := load_font_bytes(INTER)
+	if !ok { return }
+	defer delete(ib)
+	inter, _ := runa.font_load(ib)
+	defer runa.font_destroy(&inter)
+	db, dok := load_font_bytes("tests/fonts/NotoSansDevanagari.ttf")
+	if !dok { return }
+	defer delete(db)
+	deva, _ := runa.font_load(db)
+	defer runa.font_destroy(&deva)
+
+	cache := runa.cache_make()
+	defer runa.cache_destroy(&cache)
+	opts := runa.Paragraph_Opts{fonts = {&inter, &deva}, size = 16}
+	// Inter's dot below after a Devanagari letter keeps its width; alone it has none.
+	for text in ([]string{"\u0915\u0323", "\u0323"}) {
+		plain, _  := runa.measure_text(text, opts)
+		cached, _ := runa.measure_text_cached(text, opts, &cache)
+		testing.expectf(t, abs(plain - cached) < 0.01, "%q: measure_text %.2f, cached %.2f", text, plain, cached)
+	}
+}

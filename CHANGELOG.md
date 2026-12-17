@@ -41,6 +41,10 @@ new optional features) live under `### Added` / `### Changed`.
 
 ### Fixed
 
+- **`measure_text_cached` no longer returns a width shaped for another
+  script.** The shape cache key now includes script and language, so the
+  same characters in the same font under two scripts are cached apart.
+
 - **Font fallback keeps a grapheme together when one face covers it.**
   Combining marks and joiners reach the shaper with their base. Emoji
   prefer a colour face covering the whole cluster. Text keycaps without

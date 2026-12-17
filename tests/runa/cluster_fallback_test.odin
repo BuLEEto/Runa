@@ -165,6 +165,25 @@ test_cluster_text_keycap_keeps_base :: proc(t: ^testing.T) {
 	}
 }
 
+// A colour text face keeps the clusters it covers.
+@(test)
+test_cluster_colour_text_face_keeps_its_clusters :: proc(t: ^testing.T) {
+	colour := face({'e', 0x0301}, color = true)
+	plain  := face({'e', 0x0301})
+	expect_one_face(t, "e + acute", "e\u0301", {&colour, &plain}, &colour)
+}
+
+// Digit + skin tone is one cluster; the digit must not go to the colour face.
+@(test)
+test_cluster_digit_with_modifier_keeps_text_base :: proc(t: ^testing.T) {
+	text  := face({'3'})
+	emoji := face({'3', 0x1F3FE}, color = true)
+	lines, err := runa.layout_paragraph("3\U0001F3FE", {fonts = {&text, &emoji}, size = 16}, allocator = context.temp_allocator)
+	testing.expect_value(t, err, runa.Error.None)
+	testing.expect(t, len(lines) == 1 && len(lines[0].glyphs) == 2 &&
+		lines[0].glyphs[0].font == &text && lines[0].glyphs[1].font == &emoji)
+}
+
 @(test)
 test_cluster_malformed_utf8_keeps_next_base :: proc(t: ^testing.T) {
 	// The bad lead byte must not consume the next character when segmenting.
