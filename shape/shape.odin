@@ -157,7 +157,6 @@ axis_values_non_default :: proc(values: []f32) -> bool {
 //
 // 17 ranges from Unicode 17.0 `tools/ucd/DerivedCoreProperties.txt`
 // (property `Default_Ignorable_Code_Point`).
-@(private)
 is_default_ignorable :: proc(r: rune) -> bool {
 	switch r {
 	case 0x00AD, 0x034F, 0x061C, 0x115F..=0x1160,
