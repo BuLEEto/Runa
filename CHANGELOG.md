@@ -41,6 +41,12 @@ new optional features) live under `### Added` / `### Changed`.
 
 ### Fixed
 
+- **Font fallback keeps a grapheme together when one face covers it.**
+  Combining marks and joiners reach the shaper with their base. Emoji
+  prefer a colour face covering the whole cluster. Text keycaps without
+  VS16 keep their text base. When no eligible face covers the cluster,
+  fallback still chooses per codepoint. (#5)
+
 - **Attached marks are drawn on their letter, not one letter to the right.**
   In left-to-right text a mark placed by GPOS kept the base's advance in its
   offset: Hindi in fonts that attach their vowel signs, Thai, and any accent

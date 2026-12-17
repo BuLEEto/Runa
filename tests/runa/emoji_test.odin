@@ -5,6 +5,7 @@
 package runa_test
 
 import "core:testing"
+import "core:strings"
 import runa "../../"
 
 @(private="file")
@@ -252,5 +253,26 @@ test_measure_agrees_with_layout_complex_scripts :: proc(t: ^testing.T) {
 		wc, _ := runa.measure_text_cached(cs.text, opts, &cache)
 		testing.expectf(t, abs(w - laid) < 0.01,  "%q: measure_text %.2f, layout %.2f", cs.text, w, laid)
 		testing.expectf(t, abs(wc - laid) < 0.01, "%q: measure_text_cached %.2f, layout %.2f", cs.text, wc, laid)
+	}
+}
+
+// Twemoji maps standalone keycap components to blank glyphs with advance.
+@(test)
+test_keycap_presentation_both_font_orders :: proc(t: ^testing.T) {
+	f, ok := emoji_fonts_load(INTER)
+	if !ok { return }
+	defer emoji_fonts_destroy(f)
+	for stack, i in ([]runa.Font_Stack{{&f.inter, &f.twem}, {&f.twem, &f.inter}}) {
+		for base in ([]string{"1", "#", "*"}) {
+			for suffix in ([]string{"\u20E3", "\uFE0E\u20E3", "\uFE0F\u20E3"}) {
+				text := strings.concatenate({base, suffix}, context.temp_allocator)
+				lines, err := runa.layout_paragraph(text, {fonts = stack, size = 16}, allocator = context.temp_allocator)
+				testing.expect_value(t, err, runa.Error.None)
+				want := &f.twem if suffix == "\uFE0F\u20E3" else &f.inter
+				testing.expectf(t, len(lines) == 1 && len(lines[0].glyphs) > 0 &&
+					lines[0].glyphs[0].font == want && lines[0].glyphs[0].glyph_id != 0 &&
+					lines[0].glyphs[0].x_advance > 0, "wrong base for %q, colour first: %v", text, i == 1)
+			}
+		}
 	}
 }

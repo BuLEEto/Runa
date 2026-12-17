@@ -733,7 +733,7 @@ Font_Run :: struct {
 // breaks when the picked font or the resolved script changes. `Common` and
 // `Inherited` codepoints fold into the surrounding run per UAX #24, and only
 // "set" the script if no real script has appeared yet. Fonts are picked by
-// `pick_font_span`, so an emoji cluster is never split across runs.
+// `pick_font_span`, which keeps covered graphemes together.
 //
 // layout_paragraph, measure_text and measure_text_cached all shape these
 // same runs, which is what makes a measured width equal the laid-out one.
@@ -750,9 +750,19 @@ split_font_runs :: proc(stack: Font_Stack, text: string, allocator: mem.Allocato
 	byte_off  := 0
 	plain_until := 0 // see pick_font_span
 	for byte_off < len(text) {
-		r, _ := utf8.decode_rune_in_string(text[byte_off:])
-		picked, byte_len := pick_font_span(stack, text, byte_off, &plain_until)
+		r, size := utf8.decode_rune_in_string(text[byte_off:])
+		picked, byte_len := pick_font_span(stack, text, byte_off, r, size, &plain_until)
 		raw_script := itemize.script_of(r)
+		// A Common base (e.g. dotted circle) can take a script-specific mark.
+		if byte_len > size && (raw_script == itemize.COMMON || raw_script == itemize.INHERITED) {
+			for mark in text[byte_off + size:byte_off + byte_len] {
+				script := itemize.script_of(mark)
+				if script != itemize.COMMON && script != itemize.INHERITED {
+					raw_script = script
+					break
+				}
+			}
+		}
 		next_script := cur_script
 		if raw_script != itemize.COMMON && raw_script != itemize.INHERITED {
 			next_script = raw_script
@@ -773,36 +783,59 @@ split_font_runs :: proc(stack: Font_Stack, text: string, allocator: mem.Allocato
 	return runs[:]
 }
 
-// pick_font_span picks the font for the text at `off` and returns how many
-// bytes that choice covers. Normally that is one codepoint, chosen by
-// `pick_font_for_rune`. A grapheme cluster that asks for emoji presentation
-// (UTS #51: U+FE0F, a skin tone, a ZWJ sequence, a flag, or an
-// Emoji_Presentation base — see `itemize.emoji_cluster_len`) is kept whole
-// and sent to the first COLOUR font in the stack that has its base, so the
-// sequence reaches one shaper intact instead of being split wherever the
-// text font happens to cover a part ("❤️‍🔥" was a black heart + a flame).
-// With no such colour font the choice is per codepoint, as before.
-//
-// Every run-splitting loop (layout_paragraph, measure_text,
-// measure_text_cached) goes through this, so they cannot disagree.
-//
-// `plain_until` is the caller's scratch offset, starting at 0. When no
-// colour font takes an emoji cluster it is walked codepoint by codepoint,
-// and each pictograph inside it would ask about the rest of the same
-// cluster again: quadratic in a long ZWJ chain. The end of that cluster is
-// kept here and the question is not asked again before it.
+// Choose one face per grapheme when possible. If none covers it, keep the
+// per-codepoint choices and remember the end so a long uncovered cluster
+// (e.g. a ZWJ chain) is scanned only once.
 @(private)
-pick_font_span :: proc(stack: Font_Stack, text: string, off: int, plain_until: ^int) -> (font: ^Font, n: int) {
-	r, size := utf8.decode_rune_in_string(text[off:])
-	if off >= plain_until^ {
-		if cluster := itemize.emoji_cluster_len(text[off:]); cluster > 0 {
+pick_font_span :: proc(stack: Font_Stack, text: string, off: int, r: rune, size: int, plain_until: ^int) -> (font: ^Font, n: int) {
+	if off < plain_until^ || (r < 0x80 && (off + 1 == len(text) || text[off + 1] < 0x80)) {
+		return pick_font_for_rune(stack, r), size
+	}
+
+	rest := text[off:]
+	end := itemize.emoji_cluster_len(rest)
+	emoji := end > 0
+	if !emoji {
+		it := itemize.grapheme_iter_make(rest)
+		_, end, _ = itemize.grapheme_iter_next(&it)
+		if end == size { return pick_font_for_rune(stack, r), size }
+	}
+
+	// Some colour fonts map keycap components to blank glyphs. Only
+	// consider them for emoji presentation, and prefer them in that case.
+	mono: ^Font
+	for f in stack {
+		if f._has_colr && !emoji { continue }
+		if mono != nil && !f._has_colr { continue }
+		if !covers_cluster(f, rest[:end]) { continue }
+		if f._has_colr || !emoji { return f, end }
+		mono = f
+	}
+	if mono != nil { return mono, end }
+	plain_until^ = off + end
+	// A colour face can map the bare keycap base to a blank glyph.
+	// Prefer text for that base alone, leaving the mark to ordinary fallback.
+	if !emoji && (('0' <= r && r <= '9') || r == '#' || r == '*') {
+		suffix := rest[size:end]
+		if suffix == "\u20E3" || suffix == "\uFE0E\u20E3" {
 			for f in stack {
-				if f._has_colr && font_lookup_glyph(f, r) != 0 { return f, cluster }
+				if !f._has_colr && font_lookup_glyph(f, r) != 0 { return f, size }
 			}
-			plain_until^ = off + cluster
 		}
 	}
 	return pick_font_for_rune(stack, r), size
+}
+
+// Joiners and variation selectors affect shaping without needing a glyph.
+@(private)
+covers_cluster :: proc(f: ^Font, cluster: string) -> bool {
+	has_base := false
+	for r in cluster {
+		if shape.is_default_ignorable(r) { continue }
+		if font_lookup_glyph(f, r) == 0 { return false }
+		has_base = true
+	}
+	return has_base
 }
 
 @(private)
