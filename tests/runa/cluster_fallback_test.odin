@@ -184,6 +184,22 @@ test_cluster_digit_with_modifier_keeps_text_base :: proc(t: ^testing.T) {
 		lines[0].glyphs[0].font == &text && lines[0].glyphs[1].font == &emoji)
 }
 
+// No colour face has the accent: the emoji keeps its colour anyway.
+@(test)
+test_cluster_emoji_with_a_mark_keeps_its_colour :: proc(t: ^testing.T) {
+	text  := face({0x0301, 0x2764})
+	emoji := face({0x2764, 0x1F525}, color = true)
+	for s in ([]string{"\u2764\uFE0F\u0301", "\u2764\uFE0F\u200D\U0001F525\u0301"}) {
+		lines, err := runa.layout_paragraph(s, {fonts = {&text, &emoji}, size = 16}, allocator = context.temp_allocator)
+		testing.expect_value(t, err, runa.Error.None)
+		if len(lines) != 1 || len(lines[0].glyphs) < 2 { testing.fail(t); continue }
+		g := lines[0].glyphs
+		last := g[len(g) - 1]
+		testing.expectf(t, g[0].font == &emoji && g[0].glyph_id != 0, "%q: emoji not in the colour face", s)
+		testing.expectf(t, last.font == &text && last.glyph_id != 0, "%q: accent missing", s)
+	}
+}
+
 @(test)
 test_cluster_malformed_utf8_keeps_next_base :: proc(t: ^testing.T) {
 	// The bad lead byte must not consume the next character when segmenting.

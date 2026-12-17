@@ -816,6 +816,17 @@ pick_font_span :: proc(stack: Font_Stack, text: string, off: int, r: rune, size:
 		if f._has_colr || !emoji { return f, end }
 		mono = f
 	}
+	// No colour face has the marks after the emoji: it keeps its colour, and
+	// the rest of the cluster is picked per codepoint.
+	if emoji {
+		for f in stack {
+			if !f._has_colr { continue }
+			if n := covered_prefix(f, rest[:end]); n > 0 {
+				plain_until^ = off + end
+				return f, n
+			}
+		}
+	}
 	if mono != nil { return mono, end }
 	plain_until^ = off + end
 	// A colour face can map the bare keycap base to a blank glyph.
@@ -829,6 +840,15 @@ pick_font_span :: proc(stack: Font_Stack, text: string, off: int, r: rune, size:
 		}
 	}
 	return pick_font_for_rune(stack, r), size
+}
+
+// Bytes of `cluster` before the first codepoint `f` has no glyph for.
+@(private)
+covered_prefix :: proc(f: ^Font, cluster: string) -> int {
+	for r, i in cluster {
+		if !shape.is_default_ignorable(r) && font_lookup_glyph(f, r) == 0 { return i }
+	}
+	return len(cluster)
 }
 
 // Joiners and variation selectors affect shaping without needing a glyph.

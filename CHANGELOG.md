@@ -41,6 +41,12 @@ new optional features) live under `### Added` / `### Changed`.
 
 ### Fixed
 
+- **A joiner or soft hyphen inside a right-to-left word no longer swaps its
+  halves.** A boundary-neutral character (ZWNJ, ZWJ, soft hyphen, U+200B)
+  kept the paragraph's level and split the word in two. It now takes the
+  level of the character before it (UAX #9 5.2). Ordinary Persian spelling
+  in a left-to-right paragraph hit this.
+
 - **`measure_text_cached` no longer returns a width shaped for another
   script.** The shape cache key now includes script and language, so the
   same characters in the same font under two scripts are cached apart.
@@ -48,8 +54,9 @@ new optional features) live under `### Added` / `### Changed`.
 - **Font fallback keeps a grapheme together when one face covers it.**
   Combining marks and joiners reach the shaper with their base. Emoji
   prefer a colour face covering the whole cluster. Text keycaps without
-  VS16 keep their text base. When no eligible face covers the cluster,
-  fallback still chooses per codepoint. (#5)
+  VS16 keep their text base. An emoji followed by a mark no colour face
+  has keeps its colour. When no eligible face covers the cluster, fallback
+  still chooses per codepoint. (#5)
 
 - **Attached marks are drawn on their letter, not one letter to the right.**
   In left-to-right text a mark placed by GPOS kept the base's advance in its

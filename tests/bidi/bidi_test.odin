@@ -183,3 +183,21 @@ test_paragraph_direction_no_strong :: proc(t: ^testing.T) {
 	testing.expect_value(t, bd.paragraph_direction("123 456"), bd.Direction.Neutral)
 	testing.expect_value(t, bd.paragraph_direction(""),         bd.Direction.Neutral)
 }
+
+// A joiner or soft hyphen inside a word takes the word's level (UAX #9 5.2),
+// or reordering would swap the word's halves.
+@(test)
+test_boundary_neutral_takes_the_level_before_it :: proc(t: ^testing.T) {
+	// Persian with a ZWNJ in a left-to-right paragraph.
+	levels, idx := bd.resolve_levels("P: \u0646\u0645\u06CC\u200C\u062F\u0627\u0646\u0645", .LTR)
+	defer delete(levels)
+	defer delete(idx)
+	testing.expect_value(t, len(levels), 11)
+	for l in levels[3:] { testing.expect_value(t, l, u8(1)) }
+
+	// Latin with a soft hyphen in a right-to-left paragraph.
+	rl, ridx := bd.resolve_levels("\u05D0 co\u00ADop", .RTL)
+	defer delete(rl)
+	defer delete(ridx)
+	for l in rl[2:] { testing.expect_value(t, l, u8(2)) }
+}
